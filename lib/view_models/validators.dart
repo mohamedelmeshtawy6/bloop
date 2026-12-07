@@ -28,6 +28,9 @@ abstract final class Validators {
   static String? confirmPassword(String? value, String password) =>
       value != password ? 'Passwords don\'t match' : null;
 
+  /// Keep in sync with the message rules in firestore.rules.
+  static const maxMessageLength = 2000;
+
   static const minUsernameLength = 3;
   static const maxUsernameLength = 20;
 

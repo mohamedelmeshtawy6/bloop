@@ -123,8 +123,13 @@ class UsernameField extends StatelessWidget {
   }
 }
 
-/// Bottom sheet with someone's public profile.
-Future<void> showUserProfileSheet(BuildContext context, UserProfile user) {
+/// Bottom sheet with someone's public profile. With [onMessage], it also has
+/// a "Message" button, which closes the sheet and then calls it.
+Future<void> showUserProfileSheet(
+  BuildContext context,
+  UserProfile user, {
+  VoidCallback? onMessage,
+}) {
   return showModalBottomSheet<void>(
     context: context,
     showDragHandle: true,
@@ -153,6 +158,17 @@ Future<void> showUserProfileSheet(BuildContext context, UserProfile user) {
                   color: scheme.onSurfaceVariant,
                 ),
               ),
+              if (onMessage != null) ...[
+                const SizedBox(height: 24),
+                FilledButton.icon(
+                  onPressed: () {
+                    Navigator.pop(context);
+                    onMessage();
+                  },
+                  icon: const Icon(Icons.chat_bubble_outline_rounded),
+                  label: const Text('Message'),
+                ),
+              ],
             ],
           ),
         ),

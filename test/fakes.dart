@@ -1,8 +1,11 @@
 import 'dart:async';
 
 import 'package:bloop/data/authentication_repository.dart';
+import 'package:bloop/data/chat_repository.dart';
 import 'package:bloop/data/user_repository.dart';
 import 'package:bloop/models/app_user.dart';
+import 'package:bloop/models/chat.dart';
+import 'package:bloop/models/message.dart';
 import 'package:bloop/models/user_profile.dart';
 
 /// In-memory stand-in for Firebase Authentication.
@@ -137,4 +140,169 @@ class FakeUserRepository implements UserRepository {
   }
 
   UserProfile? profileOf(String uid) => _profiles[uid];
+}
+
+/// In-memory stand-in for the Firestore chats. Times come from [clock],
+/// which moves one minute forward with every write.
+class FakeChatRepository implements ChatRepository {
+  FakeChatRepository({DateTime? start})
+    : clock = start ?? DateTime(2026, 11, 20, 9);
+
+  DateTime clock;
+  final _chats = <String, Chat>{};
+
+  /// Oldest first, per chat.
+  final _messages = <String, List<Message>>{};
+  final _changes = StreamController<void>.broadcast();
+  int _nextId = 0;
+
+  /// When set, sendMessage throws this.
+  Object? sendFailure;
+
+  /// When set, watchChats and watchMessages fail with this.
+  Object? watchFailure;
+
+  /// Each sendMessage call, with whether it asked to create the chat.
+  final sends = <({String chatId, String text, bool newChat})>[];
+
+  /// Each markRead call, as "chatId:uid".
+  final reads = <String>[];
+
+  /// The limit of each watchMessages call.
+  final messageLimits = <int>[];
+
+  DateTime _tick() => clock = clock.add(const Duration(minutes: 1));
+
+  /// Emits [read] now and after every change. Listens for changes as soon
+  /// as it is listened to, so a change made right after the first value
+  /// isn't missed.
+  Stream<T> _watch<T>(T Function() read) {
+    StreamSubscription<void>? changes;
+    late final StreamController<T> controller;
+    controller = StreamController<T>(
+      onListen: () {
+        final failure = watchFailure;
+        if (failure != null) {
+          controller.addError(failure);
+          return;
+        }
+        controller.add(read());
+        changes = _changes.stream.listen((_) => controller.add(read()));
+      },
+      onCancel: () => changes?.cancel(),
+    );
+    return controller.stream;
+  }
+
+  @override
+  Stream<List<Chat>> watchChats(String uid) => _watch(
+    () => [
+      for (final chat in _chats.values)
+        if (chat.members.contains(uid)) chat,
+    ],
+  );
+
+  @override
+  Stream<Chat?> watchChat(String chatId) => _watch(() => _chats[chatId]);
+
+  @override
+  Stream<List<Message>> watchMessages(String chatId, {required int limit}) {
+    messageLimits.add(limit);
+    return _watch(
+      () => (_messages[chatId] ?? const []).reversed.take(limit).toList(),
+    );
+  }
+
+  @override
+  Future<void> sendMessage({
+    required String chatId,
+    required UserProfile sender,
+    required String text,
+    UserProfile? newChatWith,
+  }) async {
+    sends.add((chatId: chatId, text: text, newChat: newChatWith != null));
+    final failure = sendFailure;
+    if (failure != null) throw failure;
+    final existing = _chats[chatId];
+    if (existing == null && newChatWith == null) {
+      // Like Firestore, updating a chat that doesn't exist fails.
+      throw const ChatRepositoryException('Chat not found');
+    }
+    _add(
+      chatId,
+      Message(id: 'm${_nextId++}', senderId: sender.id, text: text),
+      sender: sender,
+      other: newChatWith,
+    );
+  }
+
+  @override
+  Future<void> markRead({required String chatId, required String uid}) async {
+    reads.add('$chatId:$uid');
+    final chat = _chats[chatId]!;
+    _chats[chatId] = _copy(chat, readAt: {...chat.readAt, uid: _tick()});
+    _changes.add(null);
+  }
+
+  /// A message from [from] to [to] arriving, as if sent on another phone.
+  void receive({
+    required UserProfile from,
+    required UserProfile to,
+    required String text,
+  }) => _add(
+    Chat.idFor(from.id, to.id),
+    Message(id: 'm${_nextId++}', senderId: from.id, text: text),
+    sender: from,
+    other: to,
+  );
+
+  List<Message> messagesIn(String chatId) => _messages[chatId] ?? const [];
+
+  Chat? chat(String chatId) => _chats[chatId];
+
+  void _add(
+    String chatId,
+    Message draft, {
+    required UserProfile sender,
+    UserProfile? other,
+  }) {
+    final time = _tick();
+    final message = Message(
+      id: draft.id,
+      senderId: draft.senderId,
+      text: draft.text,
+      sentAt: time,
+    );
+    (_messages[chatId] ??= []).add(message);
+    final chat =
+        _chats[chatId] ??
+        Chat(
+          id: chatId,
+          members: [sender.id, other!.id]..sort(),
+          profiles: {other.id: other},
+        );
+    _chats[chatId] = _copy(
+      chat,
+      profiles: {...chat.profiles, sender.id: sender},
+      lastMessage: message,
+      updatedAt: time,
+      readAt: {...chat.readAt, sender.id: time},
+    );
+    _changes.add(null);
+  }
+
+  static Chat _copy(
+    Chat chat, {
+    Map<String, UserProfile>? profiles,
+    Message? lastMessage,
+    DateTime? updatedAt,
+    Map<String, DateTime>? readAt,
+  }) => Chat(
+    id: chat.id,
+    members: chat.members,
+    profiles: profiles ?? chat.profiles,
+    lastMessage: lastMessage ?? chat.lastMessage,
+    updatedAt: updatedAt ?? chat.updatedAt,
+    readAt: readAt ?? chat.readAt,
+  );
 }

@@ -3,7 +3,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 
 import 'data/authentication_repository.dart';
+import 'data/chat_repository.dart';
 import 'data/firebase_authentication_repository.dart';
+import 'data/firestore_chat_repository.dart';
 import 'data/firestore_user_repository.dart';
 import 'data/user_repository.dart';
 import 'firebase_options.dart';
@@ -24,6 +26,9 @@ Future<void> main() async {
         ),
         RepositoryProvider<UserRepository>(
           create: (_) => FirestoreUserRepository(),
+        ),
+        RepositoryProvider<ChatRepository>(
+          create: (_) => FirestoreChatRepository(),
         ),
       ],
       child: BlocProvider(

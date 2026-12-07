@@ -60,5 +60,96 @@ service cloud.firestore {
 
       allow update, delete: if false;
     }
+
+    // chats/{uidA_uidB}              {members, profiles, lastMessage, updatedAt, readAt}
+    // chats/{chatId}/messages/{id}   {senderId, text, sentAt}
+    //
+    // The chat id is both members' ids, sorted and joined by "_" (see
+    // Chat.idFor), so membership can be checked from the id alone, even
+    // before the chat exists. A message and the chat's lastMessage are
+    // written together in one batch (FirestoreChatRepository.sendMessage);
+    // each rule checks the other, so they always match.
+
+    function isChatMember(chatId) {
+      return signedIn() && request.auth.uid in chatId.split('_');
+    }
+
+    // Keep in sync with Validators.maxMessageLength.
+    function isValidText(text) {
+      return text is string && text.size() > 0 && text.size() <= 2000;
+    }
+
+    // A chat's copy of a member's name must match their real profile.
+    function matchesProfile(copy, uid) {
+      let user = get(/databases/$(database)/documents/users/$(uid)).data;
+      return copy is map
+        && copy.keys().hasOnly(['username', 'displayName'])
+        && copy.username == user.username
+        && copy.displayName == user.displayName;
+    }
+
+    function isValidMembers(chatId, members) {
+      return members is list
+        && members.size() == 2
+        && members[0] < members[1]
+        && chatId == members[0] + '_' + members[1];
+    }
+
+    function isValidLastMessage(chatId, message) {
+      return message is map
+        && message.keys().hasOnly(['id', 'senderId', 'text', 'sentAt'])
+        && message.senderId == request.auth.uid
+        && isValidText(message.text)
+        && message.sentAt == request.time
+        && getAfter(/databases/$(database)/documents/chats/$(chatId)/messages/$(message.id)).data.text == message.text;
+    }
+
+    // Members may send a message, refresh their own name, and mark the chat
+    // read, touching only their own entries in `profiles` and `readAt`.
+    function isValidChatUpdate(chatId) {
+      let after = request.resource.data;
+      let changed = after.diff(resource.data).affectedKeys();
+      return changed.hasOnly(['profiles', 'lastMessage', 'updatedAt', 'readAt'])
+        && after.profiles.diff(resource.data.profiles).affectedKeys().hasOnly([request.auth.uid])
+        && (!('profiles' in changed) || matchesProfile(after.profiles[request.auth.uid], request.auth.uid))
+        && after.readAt.diff(resource.data.readAt).affectedKeys().hasOnly([request.auth.uid])
+        && (!('readAt' in changed) || after.readAt[request.auth.uid] == request.time)
+        && (!changed.hasAny(['lastMessage', 'updatedAt'])
+            || (isValidLastMessage(chatId, after.lastMessage) && after.updatedAt == request.time));
+    }
+
+    match /chats/{chatId} {
+      allow get: if isChatMember(chatId);
+      // Queries must ask only for the user's own chats (members array-contains uid).
+      allow list: if signedIn() && request.auth.uid in resource.data.members;
+
+      // Created by the first message, with both members' names.
+      allow create: if isChatMember(chatId)
+        && request.resource.data.keys().hasOnly(['members', 'profiles', 'lastMessage', 'updatedAt', 'readAt'])
+        && isValidMembers(chatId, request.resource.data.members)
+        && request.resource.data.profiles.keys().hasOnly(request.resource.data.members)
+        && matchesProfile(request.resource.data.profiles[request.resource.data.members[0]], request.resource.data.members[0])
+        && matchesProfile(request.resource.data.profiles[request.resource.data.members[1]], request.resource.data.members[1])
+        && isValidLastMessage(chatId, request.resource.data.lastMessage)
+        && request.resource.data.updatedAt == request.time
+        && request.resource.data.readAt.keys().hasOnly([request.auth.uid]);
+
+      allow update: if isChatMember(chatId) && isValidChatUpdate(chatId);
+      allow delete: if false;
+
+      match /messages/{messageId} {
+        allow read: if isChatMember(chatId);
+
+        allow create: if isChatMember(chatId)
+          && request.resource.data.keys().hasOnly(['senderId', 'text', 'sentAt'])
+          && request.resource.data.senderId == request.auth.uid
+          && isValidText(request.resource.data.text)
+          && request.resource.data.sentAt == request.time
+          && getAfter(/databases/$(database)/documents/chats/$(chatId)).data.lastMessage.id == messageId;
+
+        // Messages can't be edited or deleted (yet).
+        allow update, delete: if false;
+      }
+    }
   }
 }
